@@ -1,0 +1,293 @@
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+public class StudentManagementSystem {
+
+    public static class Student implements Serializable {
+        private static final long serialVersionUID = 1L;
+        private final UUID id;
+        private String name;
+        private int age;
+        private String course;
+        private String email;
+
+        public Student(String name, int age, String course, String email) {
+            this.id = UUID.randomUUID();
+            this.name = name;
+            this.age = age;
+            this.course = course;
+            this.email = email;
+        }
+
+        public UUID getId() { return id; }
+        public String getName() { return name; }
+        public int getAge() { return age; }
+        public String getCourse() { return course; }
+        public String getEmail() { return email; }
+
+        public void setName(String name) { this.name = name; }
+        public void setAge(int age) { this.age = age; }
+        public void setCourse(String course) { this.course = course; }
+        public void setEmail(String email) { this.email = email; }
+
+        public String toString() {
+            return String.format("ID:%s | Name:%s | Age:%d | Course:%s | Email:%s",
+                    id.toString(), name, age, course, email);
+        }
+    }
+
+    public static class StudentDB implements Serializable {
+        private static final long serialVersionUID = 1L;
+        private final List<Student> students = new ArrayList<>();
+
+        private transient List<Runnable> listeners = new ArrayList<>();
+
+        public StudentDB() { initTransient(); }
+
+        private void initTransient() {
+            listeners = new ArrayList<>();
+        }
+
+        public synchronized void addStudent(Student s) {
+            students.add(s);
+            notifyListeners();
+        }
+
+        public synchronized boolean updateStudent(UUID id, String name, Integer age, String course, String email) {
+            for (Student s : students) {
+                if (s.getId().equals(id)) {
+                    if (name != null) s.setName(name);
+                    if (age != null) s.setAge(age);
+                    if (course != null) s.setCourse(course);
+                    if (email != null) s.setEmail(email);
+                    notifyListeners();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public synchronized boolean removeStudent(UUID id) {
+            Iterator<Student> it = students.iterator();
+            while (it.hasNext()) {
+                if (it.next().getId().equals(id)) {
+                    it.remove();
+                    notifyListeners();
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public synchronized List<Student> listStudents() {
+            return new ArrayList<>(students);
+        }
+
+        public synchronized List<Student> searchByName(String query) {
+            String q = query.toLowerCase();
+            List<Student> out = new ArrayList<>();
+            for (Student s : students) if (s.getName().toLowerCase().contains(q)) out.add(s);
+            return out;
+        }
+
+        public synchronized Optional<Student> findById(UUID id) {
+            for (Student s : students) if (s.getId().equals(id)) return Optional.of(s);
+            return Optional.empty();
+        }
+
+        public synchronized void addListener(Runnable r) {
+            if (listeners == null) initTransient();
+            listeners.add(r);
+        }
+
+        private void notifyListeners() {
+            if (listeners == null) initTransient();
+            for (Runnable r : listeners) {
+                try { r.run(); } catch (Exception ignored) {}
+            }
+        }
+
+       
+        public static StudentDB loadFromFile(String path) {
+            File f = new File(path);
+            if (!f.exists()) return new StudentDB();
+            try (ObjectInputStream ois = new ObjectInputStream(new FileInputStream(f))) {
+                StudentDB db = (StudentDB) ois.readObject();
+                db.initTransient();
+                return db;
+            } catch (Exception e) {
+                System.err.println("Failed to load DB, starting fresh: " + e.getMessage());
+                return new StudentDB();
+            }
+        }
+
+        public synchronized void saveToFile(String path) {
+            try (ObjectOutputStream oos = new ObjectOutputStream(new FileOutputStream(path))) {
+                oos.writeObject(this);
+            } catch (Exception e) {
+                System.err.println("Error saving DB: " + e.getMessage());
+            }
+        }
+    }
+
+    private static final String DB_FILE = "students.db";
+    private final StudentDB db;
+    private final Scanner scanner = new Scanner(System.in);
+    private final AtomicBoolean running = new AtomicBoolean(true);
+
+    public StudentManagementSystem() {
+        db = StudentDB.loadFromFile(DB_FILE);
+
+        db.addListener(() -> {
+            // This runs in the same thread that modifies DB; keep it fast.
+            System.out.println("\n[Real-time update] Total students: " + db.listStudents().size());
+            System.out.print("> "); // prompt hint
+        });
+        startHeartbeatThread();
+    }
+
+    private void startHeartbeatThread() {
+        Thread t = new Thread(() -> {
+            while (running.get()) {
+                try {
+                    Thread.sleep(15000); // 15s
+                } catch (InterruptedException ignored) {}
+                if (!running.get()) break;
+                System.out.println("\n[Heartbeat] System running. Students: " + db.listStudents().size());
+                System.out.print("> ");
+            }
+        }, "heartbeat-thread");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    public void run() {
+        printWelcome();
+        while (true) {
+            System.out.print("> ");
+            String cmd = scanner.nextLine().trim();
+            if (cmd.isEmpty()) continue;
+            switch (cmd.toLowerCase()) {
+                case "add": handleAdd(); break;
+                case "list": handleList(); break;
+                case "search": handleSearch(); break;
+                case "update": handleUpdate(); break;
+                case "delete": handleDelete(); break;
+                case "help": printHelp(); break;
+                case "exit":
+                case "quit":
+                    shutdown();
+                    return;
+                default:
+                    System.out.println("Unknown command. Type 'help' for options.");
+            }
+        }
+    }
+
+    private void printWelcome() {
+        System.out.println("=== Student Management System ===");
+        printHelp();
+    }
+
+    private void printHelp() {
+        System.out.println("Commands: add | list | search | update | delete | help | exit");
+    }
+
+    private void handleAdd() {
+        System.out.println("Add new student:");
+        System.out.print("Name: "); String name = scanner.nextLine().trim();
+        System.out.print("Age: "); int age = readIntOrDefault(18);
+        System.out.print("Course: "); String course = scanner.nextLine().trim();
+        System.out.print("Email: "); String email = scanner.nextLine().trim();
+
+        Student s = new Student(name, age, course, email);
+        db.addStudent(s);
+        db.saveToFile(DB_FILE);
+        System.out.println("Student added. ID: " + s.getId());
+    }
+
+    private void handleList() {
+        List<Student> all = db.listStudents();
+        if (all.isEmpty()) {
+            System.out.println("(no students)");
+            return;
+        }
+        System.out.println("Students:");
+        for (Student s : all) System.out.println(s);
+    }
+
+    private void handleSearch() {
+        System.out.print("Search name: ");
+        String q = scanner.nextLine().trim();
+        List<Student> res = db.searchByName(q);
+        if (res.isEmpty()) System.out.println("No matches.");
+        else { res.forEach(System.out::println); }
+    }
+
+    private void handleUpdate() {
+        System.out.print("Enter student ID to update: ");
+        String idStr = scanner.nextLine().trim();
+        try {
+            UUID id = UUID.fromString(idStr);
+            Optional<Student> opt = db.findById(id);
+            if (!opt.isPresent()) {
+                System.out.println("Student not found.");
+                return;
+            }
+            Student s = opt.get();
+            System.out.println("Leave blank to keep current value.");
+            System.out.println("Current: " + s);
+            System.out.print("New name: "); String name = scanner.nextLine().trim();
+            System.out.print("New age: "); String ageStr = scanner.nextLine().trim();
+            System.out.print("New course: "); String course = scanner.nextLine().trim();
+            System.out.print("New email: "); String email = scanner.nextLine().trim();
+
+            Integer age = ageStr.isEmpty() ? null : Integer.parseInt(ageStr);
+            boolean ok = db.updateStudent(id,
+                    name.isEmpty() ? null : name,
+                    age,
+                    course.isEmpty() ? null : course,
+                    email.isEmpty() ? null : email);
+            if (ok) {
+                db.saveToFile(DB_FILE);
+                System.out.println("Updated.");
+            } else System.out.println("Update failed.");
+        } catch (IllegalArgumentException e) {
+            System.out.println("Invalid UUID format.");
+        }
+    }
+
+    private void handleDelete() {
+        System.out.print("Enter student ID to delete: ");
+        String idStr = scanner.nextLine().trim();
+        try {
+            UUID id = UUID.fromString(idStr);
+            boolean ok = db.removeStudent(id);
+            if (ok) {
+                db.saveToFile(DB_FILE);
+                System.out.println("Deleted.");
+            } else System.out.println("Student not found.");
+        } catch (IllegalArgumentException e) {
+            System.out.println("Invalid UUID format.");
+        }
+    }
+
+    private int readIntOrDefault(int def) {
+        String t = scanner.nextLine().trim();
+        if (t.isEmpty()) return def;
+        try { return Integer.parseInt(t); }
+        catch (NumberFormatException e) { return def; }
+    }
+
+    private void shutdown() {
+        System.out.println("Shutting down. Saving DB...");
+        running.set(false);
+        db.saveToFile(DB_FILE);
+        System.out.println("Bye!");
+    }
+
+    public static void main(String[] args) {
+        StudentManagementSystem app = new StudentManagementSystem();
+        app.run();
+    }
+}
